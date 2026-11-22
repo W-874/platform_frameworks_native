@@ -106,7 +106,9 @@ GraphicBuffer::GraphicBuffer()
     usage  = 0;
     layerCount = 0;
     handle = nullptr;
+#if !defined(USE_VNDK33_GRAPHICBUFFER) || !defined(__ANDROID_VENDOR__)
     mDependencyMonitor.setToken(std::to_string(mId));
+#endif
 }
 
 // deprecated
@@ -158,8 +160,10 @@ GraphicBuffer::GraphicBuffer(const GraphicBufferAllocator::AllocationRequest& re
         layerCount = request.layerCount;
         usage = request.usage;
         usage_deprecated = int(usage);
+#if !defined(USE_VNDK33_GRAPHICBUFFER) || !defined(__ANDROID_VENDOR__)
         std::string name = request.requestorName;
         mDependencyMonitor.setToken(name.append(":").append(std::to_string(mId)));
+#endif
     }
 }
 
@@ -262,7 +266,9 @@ status_t GraphicBuffer::initWithSize(uint32_t inWidth, uint32_t inHeight,
         usage = inUsage;
         usage_deprecated = int(usage);
         stride = static_cast<int>(outStride);
+#if !defined(USE_VNDK33_GRAPHICBUFFER) || !defined(__ANDROID_VENDOR__)
         mDependencyMonitor.setToken(requestorName.append(":").append(std::to_string(mId)));
+#endif
     }
     return err;
 }
@@ -620,6 +626,7 @@ status_t GraphicBuffer::unflatten(void const*& buffer, size_t& size, int const*&
         mBufferMapper.getTransportSize(handle, &mTransportNumFds, &mTransportNumInts);
     }
 
+#if !defined(USE_VNDK33_GRAPHICBUFFER) || !defined(__ANDROID_VENDOR__)
     std::string name;
     status_t err = mBufferMapper.getName(handle, &name);
     if (err != NO_ERROR) {
@@ -627,6 +634,7 @@ status_t GraphicBuffer::unflatten(void const*& buffer, size_t& size, int const*&
     }
 
     mDependencyMonitor.setToken(name.append(":").append(std::to_string(mId)));
+#endif
 
     buffer = static_cast<void const*>(static_cast<uint8_t const*>(buffer) + sizeNeeded);
     size -= sizeNeeded;

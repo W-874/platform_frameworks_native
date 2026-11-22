@@ -23,7 +23,9 @@
 #include <string>
 #include <utility>
 #include <vector>
+#if !defined(USE_VNDK33_GRAPHICBUFFER) || !defined(__ANDROID_VENDOR__)
 #include "ui/DependencyMonitor.h"
+#endif
 
 #include <android/hardware_buffer.h>
 #include <ui/ANativeObjectBase.h>
@@ -231,7 +233,9 @@ public:
 
     void addDeathCallback(GraphicBufferDeathCallback deathCallback, void* context);
 
+#if !defined(USE_VNDK33_GRAPHICBUFFER) || !defined(__ANDROID_VENDOR__)
     DependencyMonitor& getDependencyMonitor() { return mDependencyMonitor; }
+#endif
 
 private:
     ~GraphicBuffer();
@@ -300,7 +304,10 @@ private:
     std::vector<std::pair<GraphicBufferDeathCallback, void* /*mDeathCallbackContext*/>>
             mDeathCallbacks;
 
+    // VNDK33 clients allocate the object with the original size.
+#if !defined(USE_VNDK33_GRAPHICBUFFER) || !defined(__ANDROID_VENDOR__)
     DependencyMonitor mDependencyMonitor;
+#endif
 };
 
 } // namespace android
