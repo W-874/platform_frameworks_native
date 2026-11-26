@@ -20,6 +20,7 @@
 #include <gmock/gmock.h>
 #include <log/log.h>
 #include <chrono>
+#include <string_view>
 #include <thread>
 
 #include <scheduler/Time.h>
@@ -41,6 +42,9 @@ public:
           : impl::WorkDuration(currentFps, sfDuration, appDuration, sfEarlyDuration,
                                appEarlyDuration, sfEarlyGlDuration, appEarlyGlDuration,
                                hwcMinWorkDuration) {}
+
+    explicit TestableWorkDuration(std::optional<nsecs_t> (*readDuration)(const char*))
+          : impl::WorkDuration(60_Hz, readDuration) {}
 
     TestableWorkDuration(Fps currentFps, Duration minSfDuration, Duration maxSfDuration,
                          Duration appDuration)
@@ -201,6 +205,33 @@ TEST_F(WorkDurationTest, workDurationIsARange) {
 
     EXPECT_EQ(offsets.earlyGpu.sfWorkDuration, 20'500'000ns);
     EXPECT_EQ(offsets.earlyGpu.appWorkDuration, 16'000'000ns);
+}
+
+TEST_F(WorkDurationTest, readDurationPropertiesByRefreshRate) {
+    TestableWorkDuration workDuration([](const char* prop) -> std::optional<nsecs_t> {
+        const std::string_view name(prop);
+        if (name == "debug.sf.late.sf.duration") return 10'500'000;
+        if (name == "debug.sf.late.app.duration") return 20'500'000;
+        if (name == "debug.sf.late.sf.duration.90") return 7'000'000;
+        if (name == "debug.sf.earlyGl.app.duration.90") return 8'000'000;
+        return std::nullopt;
+    });
+
+    auto offsets = workDuration.getCurrentConfigs();
+    EXPECT_EQ(offsets.late.sfWorkDuration, 10'500'000ns);
+    EXPECT_EQ(offsets.early.sfWorkDuration, offsets.late.sfWorkDuration);
+    EXPECT_EQ(offsets.earlyGpu.appWorkDuration, offsets.late.appWorkDuration);
+
+    workDuration.setRefreshRateFps(90_Hz);
+    offsets = workDuration.getCurrentConfigs();
+    EXPECT_EQ(offsets.late.sfWorkDuration, 7'000'000ns);
+    EXPECT_EQ(offsets.late.sfOffset, 4'111'111);
+    EXPECT_EQ(offsets.late.appWorkDuration, 20'500'000ns);
+    EXPECT_EQ(offsets.early.sfWorkDuration, 10'500'000ns);
+    EXPECT_EQ(offsets.earlyGpu.appWorkDuration, 8'000'000ns);
+
+    workDuration.setRefreshRateFps(60_Hz);
+    EXPECT_EQ(workDuration.getCurrentConfigs().earlyGpu.appWorkDuration, 20'500'000ns);
 }
 
 class TestablePhaseOffsets : public impl::PhaseOffsets {

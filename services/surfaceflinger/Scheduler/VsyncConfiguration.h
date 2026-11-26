@@ -153,6 +153,8 @@ protected:
                  nsecs_t appEarlyDuration, nsecs_t sfEarlyGpuDuration, nsecs_t appEarlyGpuDuration,
                  nsecs_t hwcMinWorkDuration);
 
+    explicit WorkDuration(Fps currentFps, std::optional<nsecs_t> (*readDuration)(const char*));
+
 private:
     VsyncConfigSet constructOffsets(nsecs_t vsyncDuration) const override;
 
@@ -166,6 +168,7 @@ private:
     const nsecs_t mAppEarlyGpuDuration;
 
     const nsecs_t mHwcMinWorkDuration;
+    std::optional<nsecs_t> (*const mReadDuration)(const char*) = nullptr;
 };
 
 } // namespace impl
