@@ -18,6 +18,8 @@
 
 #include <chrono>
 #include <cinttypes>
+#include <climits>
+#include <cstdio>
 #include <optional>
 
 #include <cutils/properties.h>
@@ -287,6 +289,15 @@ nsecs_t appDurationToOffset(std::chrono::nanoseconds appDuration,
 } // namespace
 
 VsyncConfigSet WorkDuration::constructOffsets(nsecs_t vsyncDuration) const {
+    const int fps = Fps::fromPeriodNsecs(vsyncDuration).getIntValue();
+    const auto duration = [this, fps](const char* prop, nsecs_t fallback) {
+        if (!mReadDuration) return fallback;
+        // Sysprop lookup happens on a config-cache miss, not on each frame.
+        char name[64];
+        snprintf(name, sizeof(name), "%s.%d", prop, fps);
+        return mReadDuration(name).value_or(fallback);
+    };
+
     const auto sfDurationFixup = [vsyncDuration](nsecs_t duration) {
         return duration == -1 ? std::chrono::nanoseconds(vsyncDuration) - 1ms
                               : std::chrono::nanoseconds(duration);
@@ -297,12 +308,16 @@ VsyncConfigSet WorkDuration::constructOffsets(nsecs_t vsyncDuration) const {
                               : std::chrono::nanoseconds(duration);
     };
 
-    const auto sfEarlyDuration = sfDurationFixup(mSfEarlyDuration);
-    const auto appEarlyDuration = appDurationFixup(mAppEarlyDuration);
-    const auto sfEarlyGpuDuration = sfDurationFixup(mSfEarlyGpuDuration);
-    const auto appEarlyGpuDuration = appDurationFixup(mAppEarlyGpuDuration);
-    const auto sfDuration = sfDurationFixup(mSfDuration);
-    const auto appDuration = appDurationFixup(mAppDuration);
+    const auto sfEarlyDuration =
+            sfDurationFixup(duration("debug.sf.early.sf.duration", mSfEarlyDuration));
+    const auto appEarlyDuration =
+            appDurationFixup(duration("debug.sf.early.app.duration", mAppEarlyDuration));
+    const auto sfEarlyGpuDuration =
+            sfDurationFixup(duration("debug.sf.earlyGl.sf.duration", mSfEarlyGpuDuration));
+    const auto appEarlyGpuDuration =
+            appDurationFixup(duration("debug.sf.earlyGl.app.duration", mAppEarlyGpuDuration));
+    const auto sfDuration = sfDurationFixup(duration("debug.sf.late.sf.duration", mSfDuration));
+    const auto appDuration = appDurationFixup(duration("debug.sf.late.app.duration", mAppDuration));
 
     return {
             .early =
@@ -352,15 +367,26 @@ VsyncConfigSet WorkDuration::constructOffsets(nsecs_t vsyncDuration) const {
 }
 
 WorkDuration::WorkDuration(Fps currentRefreshRate)
-      : WorkDuration(currentRefreshRate, getProperty("debug.sf.late.sf.duration").value_or(-1),
-                     getProperty("debug.sf.late.app.duration").value_or(-1),
-                     getProperty("debug.sf.early.sf.duration").value_or(mSfDuration),
-                     getProperty("debug.sf.early.app.duration").value_or(mAppDuration),
-                     getProperty("debug.sf.earlyGl.sf.duration").value_or(mSfDuration),
-                     getProperty("debug.sf.earlyGl.app.duration").value_or(mAppDuration),
-                     getProperty("debug.sf.hwc.min.duration").value_or(0)) {
+      : WorkDuration(currentRefreshRate, [](const char* prop) -> std::optional<nsecs_t> {
+            const auto value = property_get_int64(prop, -1);
+            // The offset conversion sums SF and app durations. Each duration is
+            // bounded to the supported range of the original duration properties.
+            return value >= 0 && value <= INT_MAX ? std::optional<nsecs_t>{value} : std::nullopt;
+        }) {
     validateSysprops();
 }
+
+WorkDuration::WorkDuration(Fps currentRefreshRate,
+                           std::optional<nsecs_t> (*readDuration)(const char*))
+      : VsyncConfiguration(currentRefreshRate),
+        mSfDuration(readDuration("debug.sf.late.sf.duration").value_or(-1)),
+        mAppDuration(readDuration("debug.sf.late.app.duration").value_or(-1)),
+        mSfEarlyDuration(readDuration("debug.sf.early.sf.duration").value_or(mSfDuration)),
+        mAppEarlyDuration(readDuration("debug.sf.early.app.duration").value_or(mAppDuration)),
+        mSfEarlyGpuDuration(readDuration("debug.sf.earlyGl.sf.duration").value_or(mSfDuration)),
+        mAppEarlyGpuDuration(readDuration("debug.sf.earlyGl.app.duration").value_or(mAppDuration)),
+        mHwcMinWorkDuration(readDuration("debug.sf.hwc.min.duration").value_or(0)),
+        mReadDuration(readDuration) {}
 
 WorkDuration::WorkDuration(Fps currentRefreshRate, Duration minSfDuration, Duration maxSfDuration,
                            Duration appDuration)

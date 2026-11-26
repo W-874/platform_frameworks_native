@@ -20,7 +20,11 @@
 #define ATRACE_TAG ATRACE_TAG_GRAPHICS
 //#define LOG_NDEBUG 0
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <climits>
+#include <limits>
 
 #include <com_android_graphics_libgui_flags.h>
 #include <cutils/atomic.h>
@@ -71,6 +75,36 @@ private:
 
 inline const char* boolToString(bool b) {
     return b ? "true" : "false";
+}
+
+int waitForBufferRelease(int epollFd, epoll_event& event, nsecs_t timeout) {
+#if defined(__BIONIC__)
+    // Older vendor kernels may not have epoll_pwait2. Remember ENOSYS across readers,
+    // without serializing frame waits from different queues.
+    static std::atomic<bool> hasEpollPwait2{true};
+    constexpr nsecs_t kNanosPerSecond = 1'000'000'000;
+    if (hasEpollPwait2.load(std::memory_order_relaxed) &&
+        timeout / kNanosPerSecond <= std::numeric_limits<time_t>::max()) {
+        const timespec ts{static_cast<time_t>(timeout / kNanosPerSecond),
+                          static_cast<long>(timeout % kNanosPerSecond)};
+        const int result = epoll_pwait2(epollFd, &event, 1, timeout < 0 ? nullptr : &ts, nullptr);
+        if (result != -1 || errno != ENOSYS) {
+            return result;
+        }
+        hasEpollPwait2.store(false, std::memory_order_relaxed);
+    }
+#endif
+
+    // Preserve the legacy rounding, including a finite wait for positive sub-ms timeouts.
+    int timeoutMs = -1;
+    if (timeout == 0) {
+        timeoutMs = 0;
+    } else if (timeout > 0) {
+        const auto rounded =
+                std::chrono::round<std::chrono::milliseconds>(std::chrono::nanoseconds(timeout));
+        timeoutMs = static_cast<int>(std::clamp<int64_t>(rounded.count(), 1, INT_MAX));
+    }
+    return epoll_wait(epollFd, &event, 1, timeoutMs);
 }
 
 } // namespace
@@ -1511,28 +1545,10 @@ BufferReleaseReader::BufferReleaseReader(
 
 status_t BufferReleaseReader::readBlocking(ReleaseCallbackId& outId, sp<Fence>& outFence,
                                            uint32_t& outMaxAcquiredBufferCount, nsecs_t timeout) {
-    // TODO(b/363290953) epoll_wait only has millisecond timeout precision. If timeout is less than
-    // 1ms, then we round timeout up to 1ms. Otherwise, we round timeout to the nearest
-    // millisecond. Once epoll_pwait2 can be used in libgui, we can specify timeout with nanosecond
-    // precision.
-    int timeoutMs = -1;
-    if (timeout == 0) {
-        timeoutMs = 0;
-    } else if (timeout > 0) {
-        const int nsPerMs = 1000000;
-        if (timeout < nsPerMs) {
-            timeoutMs = 1;
-        } else {
-            timeoutMs = static_cast<int>(
-                    std::chrono::round<std::chrono::milliseconds>(std::chrono::nanoseconds{timeout})
-                            .count());
-        }
-    }
-
     epoll_event event{};
     int eventCount;
     do {
-        eventCount = epoll_wait(mEpollFd.get(), &event, 1 /*maxevents*/, timeoutMs);
+        eventCount = waitForBufferRelease(mEpollFd.get(), event, timeout);
     } while (eventCount == -1 && errno == EINTR);
 
     if (eventCount == -1) {
