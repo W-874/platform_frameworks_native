@@ -22,6 +22,7 @@
 
 #include <chrono>
 #include <fstream>
+#include <mutex>
 #include <thread>
 
 #include <gmock/gmock.h>
@@ -30,6 +31,7 @@
 #include <android-base/logging.h>
 #include <android-base/properties.h>
 #include <android-base/result-gmock.h>
+#include <android-base/scopeguard.h>
 #include <binder/Binder.h>
 #include <binder/BinderNetlink.h>
 #include <binder/BpBinder.h>
@@ -761,6 +763,67 @@ TEST_F(BinderLibTest, FreezeTxn) {
     EXPECT_EQ(NO_ERROR, server->transact(BINDER_LIB_TEST_NOP_TRANSACTION, data, &reply));
 }
 
+TEST_F(BinderLibTest, FrozenOnewaySupersessionRequiresOptIn) {
+    if (!checkFreezeSupport()) {
+        GTEST_SKIP() << "Skipping test for kernels that do not support process freezing";
+    }
+
+    class GatedCallback : public BBinder, public BinderLibTestEvent {
+    public:
+        std::mutex gate;
+
+    private:
+        status_t onTransact(uint32_t code, const Parcel&, Parcel*, uint32_t) override {
+            if (code != BINDER_LIB_TEST_CALL_BACK) return UNKNOWN_TRANSACTION;
+            std::lock_guard lock(gate);
+            triggerEvent();
+            return OK;
+        }
+    };
+
+    const sp<IBinder> server = addServer();
+    ASSERT_NE(nullptr, server);
+    int32_t pid;
+    ASSERT_TRUE(getBinderPid(&pid, server));
+
+    const auto active = sp<GatedCallback>::make();
+    const auto ordinary1 = sp<BinderLibTestCallBack>::make();
+    const auto ordinary2 = sp<BinderLibTestCallBack>::make();
+    const auto stale = sp<BinderLibTestCallBack>::make();
+    const auto latest = sp<BinderLibTestCallBack>::make();
+    const auto last = sp<BinderLibTestCallBack>::make();
+    std::unique_lock gate(active->gate);
+    ASSERT_EQ(OK, IPCThreadState::self()->freeze(pid, true, 1000));
+    auto thaw = android::base::make_scope_guard([&] { unfreezeProcess(pid); });
+
+    const auto send = [&](const sp<IBinder>& callback, uint32_t flags) -> status_t {
+        Parcel data;
+        if (status_t status = data.writeStrongBinder(callback); status != OK) return status;
+        return server->transact(BINDER_LIB_TEST_NOP_CALL_BACK, data, nullptr, TF_ONE_WAY | flags);
+    };
+
+    // The server calls each callback synchronously. Gate the first so it owns the
+    // active async slot and the other calls stay queued even if the server is scheduled.
+    ASSERT_EQ(OK, send(active, TF_UPDATE_TXN));
+    ASSERT_EQ(OK, send(ordinary1, 0));
+    ASSERT_EQ(OK, send(ordinary2, 0));
+    ASSERT_EQ(OK, send(stale, TF_UPDATE_TXN));
+    ASSERT_EQ(OK, send(latest, TF_UPDATE_TXN));
+    ASSERT_EQ(OK, send(last, 0));
+
+    ASSERT_EQ(OK, IPCThreadState::self()->freeze(pid, false, 0));
+    thaw.Disable();
+    gate.unlock();
+
+    // Oneways on the same node are serialized; the last callback is a delivery barrier.
+    ASSERT_EQ(OK, last->waitEvent(5));
+    EXPECT_EQ(OK, active->waitEvent(0));
+    EXPECT_EQ(OK, ordinary1->waitEvent(0));
+    EXPECT_EQ(OK, ordinary2->waitEvent(0));
+    EXPECT_EQ(TIMED_OUT, stale->waitEvent(0));
+    EXPECT_EQ(OK, latest->waitEvent(0));
+}
+
 TEST_F(BinderLibTest, SetError) {
     int32_t testValue[] = { 0, -123, 123 };
     for (size_t i = 0; i < countof(testValue); i++) {
@@ -1349,14 +1412,25 @@ TEST_F(BinderLibTest, PassParcelFileDescriptor) {
 TEST_F(BinderLibTest, RecvOwnedFileDescriptors) {
     FdLeakDetector fd_leak_detector;
 
-    Parcel data;
-    Parcel reply;
-    EXPECT_EQ(NO_ERROR,
-              m_server->transact(BINDER_LIB_TEST_GET_FILE_DESCRIPTORS_OWNED_TRANSACTION, data,
-                                 &reply));
     unique_fd a, b;
-    EXPECT_EQ(OK, reply.readUniqueFileDescriptor(&a));
-    EXPECT_EQ(OK, reply.readUniqueFileDescriptor(&b));
+    {
+        Parcel data, reply;
+        ASSERT_EQ(OK, m_server->transact(BINDER_LIB_TEST_GET_FILE_DESCRIPTORS_OWNED_TRANSACTION,
+                                         data, &reply));
+        ASSERT_EQ(OK, reply.readUniqueFileDescriptor(&a));
+        ASSERT_EQ(OK, reply.readUniqueFileDescriptor(&b));
+    }
+
+    // The consumer's duplicates must remain usable after the reply closes its own FDs.
+    const char first = 'a';
+    const char second = 'b';
+    ASSERT_EQ(1, write(a.get(), &first, sizeof(first)));
+    ASSERT_EQ(1, write(b.get(), &second, sizeof(second)));
+    char value;
+    ASSERT_EQ(1, pread(a.get(), &value, sizeof(value), 0));
+    EXPECT_EQ(first, value);
+    ASSERT_EQ(1, pread(b.get(), &value, sizeof(value), 0));
+    EXPECT_EQ(second, value);
 }
 
 // Used to trigger fdsan error (b/239222407).
