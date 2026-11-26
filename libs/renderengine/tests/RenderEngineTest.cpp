@@ -1723,6 +1723,51 @@ TEST_P(RenderEngineTest, drawLayers_glassBlurBackground) {
     fillSmallLayerAndBlurBackground<ColorSourceVariant>();
 }
 
+TEST_P(RenderEngineTest, drawLayers_glassBlurRadiiShareOriginalBackdrop) {
+    if (!GetParam()->apiSupported()) {
+        GTEST_SKIP();
+    }
+    mRE = GetParam()->createRenderEngine(RenderEngine::BlurAlgorithm::Glass);
+    ASSERT_TRUE(mRE->supportsBackgroundBlur());
+    mBuffer = allocateDefaultBuffer();
+
+    renderengine::DisplaySettings display;
+    display.physicalDisplay = fullscreenRect();
+    display.clip = fullscreenRect();
+    display.outputDataspace = ui::Dataspace::V0_SRGB;
+
+    std::vector<renderengine::LayerSettings> layers(2);
+    layers[0].sourceDataspace = display.outputDataspace;
+    layers[0].geometry.boundaries = fullscreenRect().toFloatRect();
+    ColorSourceVariant::fillColor(layers[0], 1.0f, 1.0f, 1.0f, this);
+    auto& glass = layers[1];
+    glass.alpha = 0.0f;
+    glass.geometry.boundaries = fullscreenRect().toFloatRect();
+    BlurRegion region{};
+    region.blurRadius = 120;
+    region.alpha = 1.0f;
+    region.right = DEFAULT_DISPLAY_WIDTH;
+    region.bottom = DEFAULT_DISPLAY_HEIGHT;
+    glass.blurRegions.push_back(region);
+
+    const Point center(DEFAULT_DISPLAY_WIDTH / 2, DEFAULT_DISPLAY_HEIGHT / 2);
+    invokeDraw(display, layers);
+    const auto& buffer = mBuffer->getBuffer();
+    void* pixels = nullptr;
+    ASSERT_EQ(OK, buffer->lock(GRALLOC_USAGE_SW_READ_OFTEN, &pixels));
+    const auto* pixel = static_cast<const uint8_t*>(pixels) +
+            (center.y * buffer->getStride() + center.x) * 4;
+    const ubyte4 expected(pixel[0], pixel[1], pixel[2], pixel[3]);
+    ASSERT_EQ(OK, buffer->unlock());
+    EXPECT_LT(expected.r, 250); // The sRGB Glass curve must have been applied.
+
+    // The lower-radius background pass draws over the entire backdrop. It must not become
+    // the input to the higher-radius pass, even when both use the same scratch size.
+    glass.backgroundBlurRadius = 60;
+    invokeDraw(display, layers);
+    expectBufferColor(center, expected.r, expected.g, expected.b, expected.a, 1);
+}
+
 TEST(RenderEngineBackendTest, unsupportedVulkanFallsBackToGaneshGL) {
     GaneshVkRenderEngineFactory ganesh;
     GraphiteVkRenderEngineFactory graphite;

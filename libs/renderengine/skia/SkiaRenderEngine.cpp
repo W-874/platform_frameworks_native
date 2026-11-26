@@ -1120,28 +1120,45 @@ void SkiaRenderEngine::drawLayersInternal(
 
             // TODO(b/182216890): Filter out empty layers earlier
             if (blurRect.width() > 0 && blurRect.height() > 0) {
-                // if multiple layers have blur, then we need to take a snapshot now because
-                // only the lowest layer will have blurImage populated earlier
-                if (!blurInput) {
-                    bool requiresCrossFadeWithBlurInput = false;
-                    if (layer.backgroundBlurRadius > 0 &&
-                        layer.backgroundBlurRadius < mBlurFilter->getMaxCrossFadeRadius()) {
-                        requiresCrossFadeWithBlurInput = true;
-                    }
-                    for (auto region : layer.blurRegions) {
-                        if (region.blurRadius < mBlurFilter->getMaxCrossFadeRadius()) {
-                            requiresCrossFadeWithBlurInput = true;
-                        }
-                    }
-                    if (requiresCrossFadeWithBlurInput) {
-                        // If we require cross fading with the blur input, we need to make sure we
-                        // make a copy of the surface to the image since we will be writing to the
-                        // surface while sampling the blurInput.
-                        blurInput = activeSurface->makeImageSnapshot();
-                    } else {
-                        blurInput = activeSurface->makeTemporaryImage();
+                // Regions with the same radius share a blur result.
+                using BlurRegionList = ftl::SmallVector<BlurRegion, 4>;
+                ftl::SmallMap<uint32_t, BlurRegionList, 2> regionsPerRadius;
+                for (const BlurRegion& region : layer.blurRegions) {
+                    if (region.blurRadius > 0) {
+                        const auto& [entry, _] = regionsPerRadius.try_emplace(region.blurRadius,
+                                                                             BlurRegionList());
+                        entry->second.push_back(region);
                     }
                 }
+
+                const bool hasBehindEffect =
+                        layer.postProcessEffect &&
+                        layer.postProcessTarget == LayerSettings::SampleTarget::Behind;
+                bool temporaryInput = false;
+                if (!blurInput) {
+                    const float crossFadeRadius = mBlurFilter->getMaxCrossFadeRadius();
+                    const uint32_t backgroundRadius = layer.backgroundBlurRadius;
+                    bool needsStableInput = hasBehindEffect ||
+                            (backgroundRadius > 0 && backgroundRadius < crossFadeRadius) ||
+                            regionsPerRadius.size() > 1;
+                    for (const auto& [radius, regions] : regionsPerRadius) {
+                        needsStableInput |= radius < crossFadeRadius ||
+                                (backgroundRadius > 0 && radius != backgroundRadius);
+                    }
+                    // A temporary image aliases the target. It is valid only until our first draw
+                    // to that target. Later passes must all sample the original backdrop.
+                    temporaryInput = !needsStableInput;
+                    blurInput = temporaryInput ? activeSurface->makeTemporaryImage()
+                                              : activeSurface->makeImageSnapshot();
+                }
+
+                const auto generateBlur = [&](uint32_t radius) -> sk_sp<SkImage> {
+                    if (!blurInput) return nullptr;
+                    return mBlurFilter->generateTemporaryImage(context, display, radius,
+                                                               temporaryInput ? std::move(blurInput)
+                                                                              : blurInput,
+                                                               blurRect);
+                };
 
                 sk_sp<SkImage> temporaryBlurredImage = nullptr; // Might be reused by blur regions.
                 if (layer.backgroundBlurRadius > 0) {
@@ -1149,10 +1166,7 @@ void SkiaRenderEngine::drawLayersInternal(
                     // Result is only valid until the next call to generateTemporaryImage (for a
                     // given BlurFilter). Safe to invalidate after all desired drawBlurRegion
                     // invocations have been made for a particular blurred SkImage.
-                    temporaryBlurredImage =
-                            mBlurFilter->generateTemporaryImage(context, display,
-                                                                layer.backgroundBlurRadius,
-                                                                blurInput, blurRect);
+                    temporaryBlurredImage = generateBlur(layer.backgroundBlurRadius);
 
                     mBlurFilter->drawBlurRegion(canvas, bounds, layer.backgroundBlurRadius,
                                                 layer.backgroundBlurScale, 1.0f, blurRect,
@@ -1162,20 +1176,6 @@ void SkiaRenderEngine::drawLayersInternal(
                 if (layer.blurRegions.size()) {
                     SkAutoCanvasRestore acr(canvas, true);
                     canvas->concat(getSkM44(layer.blurRegionTransform).asM33());
-
-                    // Clustering regions by blur radius allows regions with a shared blur radius to
-                    // reuse the same result from generateTemporaryImage(...). The exact order does
-                    // not matter. Initial sizes for ftl stack-first collections were chosen
-                    // semi-arbitrarily.
-                    using BlurRegionList = ftl::SmallVector<BlurRegion, 4>;
-                    ftl::SmallMap<uint32_t, BlurRegionList, 2> regionsPerRadius;
-                    for (const BlurRegion& region : layer.blurRegions) {
-                        if (region.blurRadius > 0) {
-                            const auto& [entry, _] = regionsPerRadius.try_emplace(region.blurRadius,
-                                                                                  BlurRegionList());
-                            entry->second.push_back(region);
-                        }
-                    }
 
                     const auto drawRegion =
                             [this, canvas, &blurRect,
@@ -1187,10 +1187,8 @@ void SkiaRenderEngine::drawLayersInternal(
                                                             blurInput);
                             };
 
-                    // Reuse existing temporaryBlurredImage from background blur for any regions
-                    // with the same blur radius.
-                    if (temporaryBlurredImage != nullptr &&
-                        regionsPerRadius.contains(layer.backgroundBlurRadius)) {
+                    // Reuse the background result for regions with the same radius.
+                    if (regionsPerRadius.contains(layer.backgroundBlurRadius)) {
                         for (const BlurRegion& region :
                              regionsPerRadius.get(layer.backgroundBlurRadius)->get()) {
                             drawRegion(temporaryBlurredImage, region);
@@ -1202,9 +1200,8 @@ void SkiaRenderEngine::drawLayersInternal(
                     for (const auto& [radius, regions] : regionsPerRadius) {
                         {
                             SFTRACE_NAME("BlurRegion");
-                            temporaryBlurredImage =
-                                    mBlurFilter->generateTemporaryImage(context, display, radius,
-                                                                        blurInput, blurRect);
+                            temporaryBlurredImage.reset();
+                            temporaryBlurredImage = generateBlur(radius);
                         }
                         for (const BlurRegion& region : regions) {
                             drawRegion(temporaryBlurredImage, region);
@@ -1212,8 +1209,7 @@ void SkiaRenderEngine::drawLayersInternal(
                     }
                 }
 
-                if (layer.postProcessTarget == renderengine::LayerSettings::SampleTarget::Behind &&
-                    layer.postProcessEffect) {
+                if (hasBehindEffect && blurInput) {
                     const auto drawInverse =
                             canvas->getTotalMatrix().invert().value_or(SkMatrix::I());
                     auto inputShader =

@@ -23,7 +23,6 @@
 #include <SkSurface.h>
 
 #include <array>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 
@@ -58,27 +57,22 @@ private:
     static constexpr int kMaxSurfaces = 4;
     static constexpr size_t kPoolCapacity = 3;
     static constexpr size_t kMaxCachedRadius = 256;
-    static constexpr int64_t kInterFrameThresholdUs = 6000;
 
     struct SurfaceSlot {
         SkImageInfo info;
         SkiaGpuContext* context = nullptr;
         sk_sp<SkSurface> surface;
-        uint64_t lastUsedFrame = 0;
+        uint64_t lastUse = 0;
     };
 
     mutable std::array<std::array<SurfaceSlot, kPoolCapacity>, kMaxSurfaces> mPools;
-    mutable std::array<size_t, kMaxSurfaces> mCounts = {};
-    mutable uint64_t mFrameCounter = 0;
-    mutable std::chrono::steady_clock::time_point mLastCallTime = {};
-    mutable size_t mLayerInFrameIndex = 0;
+    mutable uint64_t mUse = 0;
 
     std::array<sk_sp<const SkData>, kMaxCachedRadius + 1> mPrecomputedUniformsAxis;
     std::array<sk_sp<const SkData>, kMaxCachedRadius + 1> mPrecomputedUniformsDiag;
     std::array<sk_sp<const SkData>, kMaxCachedRadius + 1> mPrecomputedFinalUniforms;
 
-    sk_sp<SkSurface> obtainSurface(SkiaGpuContext* context, const SkImageInfo& info,
-                                   int index, size_t slotOffset) const;
+    sk_sp<SkSurface> obtainSurface(SkiaGpuContext* context, const SkImageInfo& info, int index) const;
 
     bool blurInto(const sk_sp<SkSurface>& drawSurface, sk_sp<SkShader> input,
                   const sk_sp<const SkData>& uniforms, const float alpha,

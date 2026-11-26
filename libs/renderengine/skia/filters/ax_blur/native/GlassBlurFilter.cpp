@@ -133,63 +133,26 @@ SkSize GlassBlurFilter::getOutputScale(const SkImage& image, const SkRect& blurR
 }
 
 sk_sp<SkSurface> GlassBlurFilter::obtainSurface(SkiaGpuContext* context, const SkImageInfo& info,
-                                                int index, size_t slotOffset) const {
-    if (index < 0 || index >= kMaxSurfaces || !context) {
-        return nullptr;
-    }
-
+                                                int index) const {
     auto& pool = mPools[index];
-    size_t& count = mCounts[index];
-
-    const size_t preferredIndex = slotOffset % kPoolCapacity;
-    if (preferredIndex < count) {
-        auto& slot = pool[preferredIndex];
+    // The caller consumes each temporary image before requesting the next one. Reuse matching
+    // scratch surfaces without guessing frame boundaries, but never across GPU contexts.
+    auto* lru = &pool.front();
+    for (auto& slot : pool) {
         if (slot.surface && slot.context == context && slot.info == info) {
-            slot.lastUsedFrame = mFrameCounter;
+            slot.lastUse = mUse;
             return slot.surface;
         }
-    }
-
-    for (size_t i = 0; i < count; ++i) {
-        auto& slot = pool[i];
-        if (!slot.surface || slot.context != context) continue;
-        if (slot.info == info && slot.lastUsedFrame < mFrameCounter) {
-            slot.lastUsedFrame = mFrameCounter;
-            return slot.surface;
+        if (slot.lastUse < lru->lastUse) {
+            lru = &slot;
         }
-    }
-
-    if (count < kPoolCapacity) {
-        ATRACE_NAME("GlassBlurSurfaceCreate");
-        sk_sp<SkSurface> surface = context->createRenderTarget(info);
-        if (!surface) {
-            return nullptr;
-        }
-        pool[count] = {info, context, surface, mFrameCounter};
-        ++count;
-        return surface;
-    }
-
-    size_t lruIndex = 0;
-    uint64_t oldest = pool[0].lastUsedFrame;
-    for (size_t i = 1; i < count; ++i) {
-        if (pool[i].lastUsedFrame < oldest) {
-            oldest = pool[i].lastUsedFrame;
-            lruIndex = i;
-        }
-    }
-
-    if (pool[lruIndex].info == info && pool[lruIndex].surface && pool[lruIndex].context == context) {
-        pool[lruIndex].lastUsedFrame = mFrameCounter;
-        return pool[lruIndex].surface;
     }
 
     ATRACE_NAME("GlassBlurSurfaceCreate");
     sk_sp<SkSurface> surface = context->createRenderTarget(info);
-    if (!surface) {
-        return nullptr;
+    if (surface) {
+        *lru = {info, context, surface, mUse};
     }
-    pool[lruIndex] = {info, context, surface, mFrameCounter};
     return surface;
 }
 
@@ -228,18 +191,6 @@ sk_sp<SkImage> GlassBlurFilter::generateTemporaryImage(SkiaGpuContext* context,
         return nullptr;
     }
 
-    const auto now = std::chrono::steady_clock::now();
-    const auto elapsedUs =
-            std::chrono::duration_cast<std::chrono::microseconds>(now - mLastCallTime).count();
-    mLastCallTime = now;
-
-    if (elapsedUs > kInterFrameThresholdUs) {
-        ++mFrameCounter;
-        mLayerInFrameIndex = 0;
-    } else {
-        ++mLayerInFrameIndex;
-    }
-
     const float scaledRadius = blurRadius * kRadiusToScaledRadius;
 
     SkIRect targetBlurRect;
@@ -268,9 +219,10 @@ sk_sp<SkImage> GlassBlurFilter::generateTemporaryImage(SkiaGpuContext* context,
         const int newW = w0 >> index;
         const int newH = h0 >> index;
         SkImageInfo info = inputInfo.makeWH(newW, newH).makeAlphaType(kOpaque_SkAlphaType);
-        return obtainSurface(context, info, index, mLayerInFrameIndex);
+        return obtainSurface(context, info, index);
     };
 
+    ++mUse;
     std::array<sk_sp<SkSurface>, kMaxSurfaces> surfaces = {};
     for (int i = 0; i <= filterPasses; i++) {
         surfaces[i] = makeSurface(i);
