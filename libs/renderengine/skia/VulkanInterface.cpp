@@ -21,7 +21,9 @@
 #include <include/gpu/vk/VulkanBackendContext.h>
 #include <include/gpu/vk/VulkanMemoryAllocator.h>
 
+#include <android-base/scopeguard.h>
 #include <android-base/stringprintf.h>
+#include <android-base/unique_fd.h>
 #include <common/ThreadStateCrashLogger.h>
 #include <log/log_main.h>
 #include <utils/Timers.h>
@@ -79,6 +81,7 @@ VkSemaphore VulkanInterface::createExportableSemaphore() {
 
 // syncFd cannot be <= 0
 VkSemaphore VulkanInterface::importSemaphoreFromSyncFd(int syncFd) {
+    base::unique_fd fd(syncFd); // Vulkan takes ownership only after a successful import.
     VkSemaphoreCreateInfo semaphoreInfo;
     semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
     semaphoreInfo.pNext = nullptr;
@@ -97,7 +100,7 @@ VkSemaphore VulkanInterface::importSemaphoreFromSyncFd(int syncFd) {
     importInfo.semaphore = semaphore;
     importInfo.flags = VK_SEMAPHORE_IMPORT_TEMPORARY_BIT;
     importInfo.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
-    importInfo.fd = syncFd;
+    importInfo.fd = fd.get();
 
     err = mFuncs.vkImportSemaphoreFdKHR(mDevice, &importInfo);
     if (VK_SUCCESS != err) {
@@ -105,6 +108,7 @@ VkSemaphore VulkanInterface::importSemaphoreFromSyncFd(int syncFd) {
         ALOGE("%s: failed to import semaphore", __func__);
         return VK_NULL_HANDLE;
     }
+    (void)fd.release();
 
     return semaphore;
 }
@@ -277,6 +281,7 @@ void VulkanInterface::init(bool protectedContent) {
     VK_GET_PROC(CreateInstance);
     VkInstance instance;
     VK_CHECK(vkCreateInstance(&instanceCreateInfo, nullptr, &instance));
+    auto instanceCleanup = base::make_scope_guard([&] { vkDestroyInstance(instance, nullptr); });
 
     VK_GET_INST_PROC(instance, DestroyInstance);
     mFuncs.vkDestroyInstance = vkDestroyInstance;
@@ -420,6 +425,13 @@ void VulkanInterface::init(bool protectedContent) {
         tailPnext = &mProtectedMemoryFeatures.pNext;
     }
 
+    // Camera and video composition needs Vulkan YCbCr sampling in addition to AHB import.
+    mYcbcrConversionFeatures = {};
+    mYcbcrConversionFeatures.sType =
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES;
+    *tailPnext = &mYcbcrConversionFeatures;
+    tailPnext = &mYcbcrConversionFeatures.pNext;
+
     // Query available device extensions
     uint32_t deviceExtCount;
     VK_CHECK(vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &deviceExtCount,
@@ -491,6 +503,14 @@ void VulkanInterface::init(bool protectedContent) {
     if (!mVulkanExtensions.hasExtension(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME, 1)) {
         BAIL("Vulkan driver doesn't support external semaphore fd");
     }
+    if (!mVulkanExtensions.hasExtension(
+                VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME, 1) ||
+        !mVulkanExtensions.hasExtension(VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME, 1)) {
+        BAIL("Vulkan driver cannot import Android hardware buffers from foreign queues");
+    }
+    if (!mYcbcrConversionFeatures.samplerYcbcrConversion) {
+        BAIL("Vulkan driver cannot sample Android YCbCr buffers");
+    }
     if (protectedContent && !mProtectedMemoryFeatures.protectedMemory) {
         BAIL("Protected memory not supported");
     }
@@ -537,17 +557,22 @@ void VulkanInterface::init(bool protectedContent) {
     ALOGD("Trying to create Vk device with protectedContent=%d", protectedContent);
     VkDevice device;
     VK_CHECK(vkCreateDevice(physicalDevice, &deviceInfo, nullptr, &device));
+    auto deviceCleanup = base::make_scope_guard([&] { vkDestroyDevice(device, nullptr); });
     ALOGD("Trying to create Vk device with protectedContent=%d (success)", protectedContent);
 
-    VkQueue graphicsQueue;
+    VkQueue graphicsQueue = VK_NULL_HANDLE;
     VK_GET_DEV_PROC(device, GetDeviceQueue2);
     const VkDeviceQueueInfo2 deviceQueueInfo2 = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_INFO_2, nullptr,
                                                  deviceQueueCreateFlags,
                                                  (uint32_t)graphicsQueueIndex, 0};
     vkGetDeviceQueue2(device, &deviceQueueInfo2, &graphicsQueue);
+    if (graphicsQueue == VK_NULL_HANDLE) {
+        BAIL("Vulkan driver did not return the requested graphics queue");
+    }
 
     VK_GET_DEV_PROC(device, DeviceWaitIdle);
     VK_GET_DEV_PROC(device, DestroyDevice);
+    VK_GET_DEV_PROC(device, GetAndroidHardwareBufferPropertiesANDROID);
     mFuncs.vkDeviceWaitIdle = vkDeviceWaitIdle;
     mFuncs.vkDestroyDevice = vkDestroyDevice;
 
@@ -561,6 +586,8 @@ void VulkanInterface::init(bool protectedContent) {
     mFuncs.vkDestroySemaphore = vkDestroySemaphore;
 
     // At this point, everything's succeeded and we can continue
+    deviceCleanup.Disable();
+    instanceCleanup.Disable();
     mInitialized = true;
     mInstance = instance;
     mPhysicalDevice = physicalDevice;
@@ -614,6 +641,7 @@ void VulkanInterface::teardown() {
 
     mPhysicalDeviceFeatures2 = {};
     mProtectedMemoryFeatures = {};
+    mYcbcrConversionFeatures = {};
     mDeviceFaultFeatures = {};
 
     mFuncs = VulkanFuncs();

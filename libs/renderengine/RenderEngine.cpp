@@ -34,33 +34,38 @@ namespace renderengine {
 
 // TODO: b/341728634 - Don't compile Ganesh unless requested once Graphite is the stable default.
 std::unique_ptr<RenderEngine> RenderEngine::create(const RenderEngineCreationArgs& args) {
-    threaded::CreateInstanceFactory createInstanceFactory;
 
     ALOGD("%sRenderEngine with Skia%s Backend (%s)",
           args.threaded == Threaded::Yes ? "Threaded " : "",
           ftl::enum_string(args.graphicsApi).c_str(), ftl::enum_string(args.skiaBackend).c_str());
 
-    if (args.skiaBackend == SkiaBackend::Graphite) {
-        createInstanceFactory = [args]() {
-            skia::Cache::initializeGraphiteDiskCache();
+    threaded::CreateInstanceFactory createInstanceFactory = [args]() -> std::unique_ptr<RenderEngine> {
+        auto selected = args;
+        if (selected.graphicsApi == GraphicsApi::Vk && canSupport(GraphicsApi::Vk)) {
+            if (selected.skiaBackend == SkiaBackend::Graphite) {
+                skia::Cache::initializeGraphiteDiskCache();
+                if (auto engine = skia::GraphiteVkRenderEngine::create(selected)) {
+                    return engine;
+                }
+                ALOGW("Graphite Vulkan unavailable, trying Ganesh Vulkan");
+            }
 
-            return android::renderengine::skia::GraphiteVkRenderEngine::create(args);
-        };
-    } else { // GANESH
-        if (args.graphicsApi == GraphicsApi::Vk) {
-            createInstanceFactory = [args]() {
-                skia::Cache::initializeGaneshDiskCache();
-
-                return android::renderengine::skia::GaneshVkRenderEngine::create(args);
-            };
-        } else { // GL
-            createInstanceFactory = [args]() {
-                skia::Cache::initializeGaneshDiskCache();
-
-                return android::renderengine::skia::SkiaGLRenderEngine::create(args);
-            };
+            selected.skiaBackend = SkiaBackend::Ganesh;
+            skia::Cache::initializeGaneshDiskCache();
+            if (auto engine = skia::GaneshVkRenderEngine::create(selected)) {
+                return engine;
+            }
         }
-    }
+
+        if (selected.graphicsApi == GraphicsApi::Vk) {
+            ALOGW("Vulkan RenderEngine unavailable, using Ganesh GL");
+            teardown(GraphicsApi::Vk);
+        }
+        selected.graphicsApi = GraphicsApi::GL;
+        selected.skiaBackend = SkiaBackend::Ganesh;
+        skia::Cache::initializeGaneshDiskCache();
+        return skia::SkiaGLRenderEngine::create(selected);
+    };
 
     if (args.threaded != Threaded::Yes) {
         ALOGE("Non-threaded RenderEngine not supported, please update or "

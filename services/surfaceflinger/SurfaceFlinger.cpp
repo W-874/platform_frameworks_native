@@ -940,6 +940,8 @@ renderengine::RenderEngine::BlurAlgorithm chooseBlurAlgorithm(bool supportsBlur)
         return renderengine::RenderEngine::BlurAlgorithm::Gaussian;
     } else if (algorithm == "kawase") {
         return renderengine::RenderEngine::BlurAlgorithm::Kawase;
+    } else if (algorithm == "glass") {
+        return renderengine::RenderEngine::BlurAlgorithm::Glass;
     } else {
         return renderengine::RenderEngine::BlurAlgorithm::KawaseDualFilterV2;
     }

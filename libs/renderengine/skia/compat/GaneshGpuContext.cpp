@@ -59,8 +59,9 @@ std::unique_ptr<SkiaGpuContext> SkiaGpuContext::MakeGL_Ganesh(
 std::unique_ptr<SkiaGpuContext> SkiaGpuContext::MakeVulkan_Ganesh(
         const skgpu::VulkanBackendContext& vkBackendContext,
         GrContextOptions::PersistentCache& skSLCacheMonitor) {
-    return std::make_unique<GaneshGpuContext>(
-            GrDirectContexts::MakeVulkan(vkBackendContext, ganeshOptions(skSLCacheMonitor)));
+    if (!vkBackendContext.fMemoryAllocator) return nullptr;
+    auto context = GrDirectContexts::MakeVulkan(vkBackendContext, ganeshOptions(skSLCacheMonitor));
+    return context ? std::make_unique<GaneshGpuContext>(std::move(context)) : nullptr;
 }
 
 GaneshGpuContext::GaneshGpuContext(sk_sp<GrDirectContext> grContext) : mGrContext(grContext) {

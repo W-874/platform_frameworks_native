@@ -17,6 +17,7 @@
 #define ATRACE_TAG ATRACE_TAG_GRAPHICS
 
 #include "SkiaRenderEngine.h"
+#include "filters/ax_blur/native/GlassBlurFilter.h"
 
 #include <string_view>
 
@@ -352,6 +353,11 @@ SkiaRenderEngine::SkiaRenderEngine(Threaded threaded, PixelFormat pixelFormat,
         case BlurAlgorithm::KawaseDualFilterV2: {
             ALOGD("Background Blurs Enabled (Kawase dual-filtering V2 algorithm)");
             mBlurFilter = new KawaseBlurDualFilterV2(mRuntimeEffectManager);
+            break;
+        }
+        case BlurAlgorithm::Glass: {
+            ALOGD("Background Blurs Enabled (Axion GlassBlur algorithm)");
+            mBlurFilter = new GlassBlurFilter(mRuntimeEffectManager);
             break;
         }
     }

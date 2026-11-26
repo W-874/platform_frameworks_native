@@ -20,6 +20,7 @@
 #include <SkImage.h>
 #include <SkRuntimeEffect.h>
 #include <SkSurface.h>
+#include <SkSize.h>
 
 #include "../compat/SkiaGpuContext.h"
 #include "RuntimeEffectManager.h"
@@ -70,6 +71,9 @@ public:
     virtual bool areBuffersPreallocated(const SkiaGpuContext* context, ui::Size displaySize) const {
         return true;
     }
+
+protected:
+    virtual SkSize getOutputScale(const SkImage& image, const SkRect& blurRect) const;
 
 private:
     // To avoid downscaling artifacts, we interpolate the blurred fbo with the full composited

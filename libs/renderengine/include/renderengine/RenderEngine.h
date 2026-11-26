@@ -168,8 +168,9 @@ public:
         Gaussian,
         Kawase,
         KawaseDualFilterV2,
+        Glass,
 
-        ftl_last = KawaseDualFilterV2
+        ftl_last = Glass
     };
 
     static std::unique_ptr<RenderEngine> create(const RenderEngineCreationArgs& args);

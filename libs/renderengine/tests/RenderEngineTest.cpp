@@ -74,14 +74,15 @@ public:
     virtual renderengine::RenderEngine::GraphicsApi graphicsApi() = 0;
     virtual renderengine::RenderEngine::SkiaBackend skiaBackend() = 0;
     bool apiSupported() { return renderengine::RenderEngine::canSupport(graphicsApi()); }
-    std::unique_ptr<renderengine::RenderEngine> createRenderEngine() {
+    std::unique_ptr<renderengine::RenderEngine> createRenderEngine(
+            RenderEngine::BlurAlgorithm blurAlgorithm = RenderEngine::BlurAlgorithm::Kawase) {
         renderengine::RenderEngineCreationArgs reCreationArgs =
                 renderengine::RenderEngineCreationArgs::Builder()
                         .setPixelFormat(static_cast<int>(ui::PixelFormat::RGBA_8888))
                         .setImageCacheSize(1)
                         .setEnableProtectedContext(false)
                         .setPrecacheToneMapperShaderOnly(false)
-                        .setBlurAlgorithm(renderengine::RenderEngine::BlurAlgorithm::Kawase)
+                        .setBlurAlgorithm(blurAlgorithm)
                         .setContextPriority(renderengine::RenderEngine::ContextPriority::Medium)
                         .setThreaded(renderengine::RenderEngine::Threaded::No)
                         .setGraphicsApi(graphicsApi())
@@ -1709,6 +1710,30 @@ TEST_P(RenderEngineTest, drawLayers_fillSmallLayerAndBlurBackground_colorSource)
     }
     initializeRenderEngine();
     fillSmallLayerAndBlurBackground<ColorSourceVariant>();
+}
+
+TEST_P(RenderEngineTest, drawLayers_glassBlurBackground) {
+    if (!GetParam()->apiSupported()) {
+        GTEST_SKIP();
+    }
+    mRE = GetParam()->createRenderEngine(RenderEngine::BlurAlgorithm::Glass);
+    ASSERT_TRUE(mRE->supportsBackgroundBlur());
+    mBuffer = allocateDefaultBuffer();
+    fillBufferAndBlurBackground<ColorSourceVariant>();
+    fillSmallLayerAndBlurBackground<ColorSourceVariant>();
+}
+
+TEST(RenderEngineBackendTest, unsupportedVulkanFallsBackToGaneshGL) {
+    GaneshVkRenderEngineFactory factory;
+    if (factory.apiSupported()) {
+        GTEST_SKIP() << "Requires a driver without RenderEngine Vulkan support";
+    }
+    auto engine = factory.createRenderEngine(RenderEngine::BlurAlgorithm::Glass);
+    ASSERT_TRUE(engine);
+    EXPECT_TRUE(engine->supportsBackgroundBlur());
+    std::string dump;
+    engine->dump(dump);
+    EXPECT_NE(dump.find("RE GLES (Ganesh)"), std::string::npos);
 }
 
 TEST_P(RenderEngineTest, drawLayers_overlayCorners_colorSource) {

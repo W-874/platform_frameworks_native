@@ -90,6 +90,7 @@ private:
     VkPhysicalDeviceFeatures2 mPhysicalDeviceFeatures2 = {};
     VkPhysicalDeviceProperties mPhysicalDeviceProperties = {};
     VkPhysicalDeviceProtectedMemoryFeatures mProtectedMemoryFeatures = {};
+    VkPhysicalDeviceSamplerYcbcrConversionFeatures mYcbcrConversionFeatures = {};
     VkPhysicalDeviceFaultFeaturesEXT mDeviceFaultFeatures = {};
     skgpu::VulkanGetProc mGrGetProc = nullptr;
     bool mIsProtected = false;

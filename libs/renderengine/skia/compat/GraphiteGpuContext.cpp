@@ -76,11 +76,12 @@ std::unique_ptr<SkiaGpuContext> SkiaGpuContext::MakeVulkan_Graphite(
         skgpu::graphite::PersistentPipelineStorage* persistentPipelineStorage,
         SkSpan<sk_sp<SkRuntimeEffect>> userDefinedKnownRuntimeEffects,
         PipelineCallbackHandler* callbackHandler) {
-    return std::make_unique<GraphiteGpuContext>(
-            skgpu::graphite::ContextFactory::
-                    MakeVulkan(vulkanBackendContext,
-                               graphiteOptions(persistentPipelineStorage,
-                                               userDefinedKnownRuntimeEffects, callbackHandler)));
+    if (!vulkanBackendContext.fMemoryAllocator) return nullptr;
+    auto context = skgpu::graphite::ContextFactory::MakeVulkan(
+            vulkanBackendContext,
+            graphiteOptions(persistentPipelineStorage, userDefinedKnownRuntimeEffects,
+                            callbackHandler));
+    return context ? std::make_unique<GraphiteGpuContext>(std::move(context)) : nullptr;
 }
 
 GraphiteGpuContext::GraphiteGpuContext(std::unique_ptr<skgpu::graphite::Context> context)

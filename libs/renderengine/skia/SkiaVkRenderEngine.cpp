@@ -45,19 +45,22 @@ namespace renderengine {
 static skia::VulkanInterface sVulkanInterface;
 static skia::VulkanInterface sProtectedContentVulkanInterface;
 
-static void sSetupVulkanInterface() {
+static bool sSetupVulkanInterface() {
     if (!sVulkanInterface.isInitialized()) {
         sVulkanInterface.init(false /* no protected content */);
-        // We will have to abort if non-protected VkDevice creation fails (then nothing works).
-        LOG_ALWAYS_FATAL_IF(!sVulkanInterface.isInitialized(),
-                            "Could not initialize Vulkan RenderEngine!");
+        if (!sVulkanInterface.isInitialized()) {
+            sVulkanInterface.teardown();
+            return false;
+        }
     }
     if (!sProtectedContentVulkanInterface.isInitialized()) {
         sProtectedContentVulkanInterface.init(true /* protected content */);
         if (!sProtectedContentVulkanInterface.isInitialized()) {
+            sProtectedContentVulkanInterface.teardown();
             ALOGE("Could not initialize protected content Vulkan RenderEngine.");
         }
     }
+    return true;
 }
 
 bool RenderEngine::canSupport(GraphicsApi graphicsApi) {
@@ -116,7 +119,9 @@ SkiaVkRenderEngine::~SkiaVkRenderEngine() {
 }
 
 SkiaRenderEngine::Contexts SkiaVkRenderEngine::createContexts() {
-    sSetupVulkanInterface();
+    if (!sSetupVulkanInterface()) {
+        return {};
+    }
     // More work would need to be done in order to have multiple RenderEngine instances. In
     // particular, they would not be able to share the same VulkanInterface(s).
     LOG_ALWAYS_FATAL_IF(!sVulkanInterface.takeOwnership(),
@@ -134,8 +139,12 @@ SkiaRenderEngine::Contexts SkiaVkRenderEngine::createContexts() {
 
     SkiaRenderEngine::Contexts contexts;
     contexts.first = createContext(sVulkanInterface);
-    if (supportsProtectedContentImpl()) {
+    if (contexts.first && supportsProtectedContentImpl()) {
         contexts.second = createContext(sProtectedContentVulkanInterface);
+        if (!contexts.second) {
+            ALOGW("Protected Vulkan Skia context unavailable");
+            sProtectedContentVulkanInterface.teardown();
+        }
     }
 
     return contexts;

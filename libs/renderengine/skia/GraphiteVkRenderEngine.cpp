@@ -48,7 +48,7 @@ std::unique_ptr<GraphiteVkRenderEngine> GraphiteVkRenderEngine::create(
     std::unique_ptr<GraphiteVkRenderEngine> engine(new GraphiteVkRenderEngine(args));
     engine->ensureContextsCreated();
 
-    if (getVulkanInterface(false).isInitialized()) {
+    if (engine->getActiveContext()) {
         ALOGD("GraphiteVkRenderEngine::%s: successfully initialized GraphiteVkRenderEngine",
               __func__);
         return engine;
