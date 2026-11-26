@@ -392,10 +392,13 @@ void VulkanInterface::init(bool protectedContent) {
     vkGetPhysicalDeviceQueueFamilyProperties2(physicalDevice, &queueCount, queueProps.data());
 
     int graphicsQueueIndex = -1;
+    const VkQueueFlags requiredQueueFlags =
+            VK_QUEUE_GRAPHICS_BIT | (protectedContent ? VK_QUEUE_PROTECTED_BIT : 0);
     for (uint32_t i = 0; i < queueCount; ++i) {
-        // Look at potential answers to the VK_EXT_global_priority query.  If answers were
+        // Look at potential answers to the VK_EXT_global_priority query. If answers were
         // provided, we may adjust the queuePriority.
-        if (queueProps[i].queueFamilyProperties.queueFlags & VK_QUEUE_GRAPHICS_BIT) {
+        if ((queueProps[i].queueFamilyProperties.queueFlags & requiredQueueFlags) ==
+            requiredQueueFlags) {
             for (uint32_t j = 0; j < queuePriorityProps[i].priorityCount; j++) {
                 if (queuePriorityProps[i].priorities[j] > queuePriority) {
                     queuePriority = queuePriorityProps[i].priorities[j];
@@ -446,7 +449,9 @@ void VulkanInterface::init(bool protectedContent) {
         static const char* renderEngineDevExtNames[] = {
             VK_EXT_GLOBAL_PRIORITY_EXTENSION_NAME,
             VK_EXT_DEVICE_FAULT_EXTENSION_NAME,
-            VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME
+            VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME,
+            VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME,
+            VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME,
         };
 
         for (const auto& renderEngineDevExtName : renderEngineDevExtNames) {
@@ -504,9 +509,8 @@ void VulkanInterface::init(bool protectedContent) {
         BAIL("Vulkan driver doesn't support external semaphore fd");
     }
     if (!mVulkanExtensions.hasExtension(
-                VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME, 1) ||
-        !mVulkanExtensions.hasExtension(VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME, 1)) {
-        BAIL("Vulkan driver cannot import Android hardware buffers from foreign queues");
+                VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME, 2)) {
+        BAIL("Vulkan driver lacks the Android hardware buffer revision required by Skia");
     }
     if (!mYcbcrConversionFeatures.samplerYcbcrConversion) {
         BAIL("Vulkan driver cannot sample Android YCbCr buffers");
@@ -635,6 +639,7 @@ void VulkanInterface::teardown() {
     mQueueIndex = 0;
     mTargetApiVersion = 0;
     mVulkanExtensions = skgpu::VulkanExtensions();
+    mVulkanFeatures = {};
     mGrGetProc = nullptr;
     mIsProtected = false;
     mIsRealtimePriority = false;

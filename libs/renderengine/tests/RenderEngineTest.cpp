@@ -1724,16 +1724,45 @@ TEST_P(RenderEngineTest, drawLayers_glassBlurBackground) {
 }
 
 TEST(RenderEngineBackendTest, unsupportedVulkanFallsBackToGaneshGL) {
-    GaneshVkRenderEngineFactory factory;
-    if (factory.apiSupported()) {
+    GaneshVkRenderEngineFactory ganesh;
+    GraphiteVkRenderEngineFactory graphite;
+    if (ganesh.apiSupported()) {
         GTEST_SKIP() << "Requires a driver without RenderEngine Vulkan support";
     }
-    auto engine = factory.createRenderEngine(RenderEngine::BlurAlgorithm::Glass);
+    RenderEngineFactory* const factories[] = {&ganesh, &graphite};
+    for (auto* factory : factories) {
+        SCOPED_TRACE(factory->name());
+        auto engine = factory->createRenderEngine(RenderEngine::BlurAlgorithm::Glass);
+        ASSERT_TRUE(engine);
+        EXPECT_TRUE(engine->supportsBackgroundBlur());
+        std::string dump;
+        engine->dump(dump);
+        EXPECT_NE(dump.find("RE GLES (Ganesh)"), std::string::npos);
+    }
+}
+
+TEST(RenderEngineBackendTest, graphiteWithoutForeignQueuesFallsBackToGaneshVulkan) {
+    GaneshVkRenderEngineFactory ganesh;
+    if (!ganesh.apiSupported()) {
+        GTEST_SKIP() << "Requires common RenderEngine Vulkan capabilities";
+    }
+    std::string ganeshDump;
+    {
+        auto engine = ganesh.createRenderEngine();
+        ASSERT_TRUE(engine);
+        engine->dump(ganeshDump);
+    }
+    ASSERT_NE(ganeshDump.find("RE Vulkan (Ganesh)"), std::string::npos);
+    if (ganeshDump.find(VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME) != std::string::npos) {
+        GTEST_SKIP() << "Requires a Vulkan driver without foreign queues";
+    }
+
+    GraphiteVkRenderEngineFactory graphite;
+    auto engine = graphite.createRenderEngine();
     ASSERT_TRUE(engine);
-    EXPECT_TRUE(engine->supportsBackgroundBlur());
-    std::string dump;
-    engine->dump(dump);
-    EXPECT_NE(dump.find("RE GLES (Ganesh)"), std::string::npos);
+    std::string graphiteDump;
+    engine->dump(graphiteDump);
+    EXPECT_NE(graphiteDump.find("RE Vulkan (Ganesh)"), std::string::npos);
 }
 
 TEST_P(RenderEngineTest, drawLayers_overlayCorners_colorSource) {

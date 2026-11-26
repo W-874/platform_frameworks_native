@@ -114,6 +114,13 @@ static void unref_semaphore(void* semaphore, skgpu::CallbackResult result) {
 
 std::unique_ptr<SkiaGpuContext> GraphiteVkRenderEngine::createContext(
         VulkanInterface& vulkanInterface) {
+    // Graphite imports AHardwareBuffers from VK_QUEUE_FAMILY_FOREIGN_EXT. Ganesh uses
+    // VK_QUEUE_FAMILY_EXTERNAL instead for older drivers that lack the foreign queue extension.
+    if (!vulkanInterface.supportsForeignQueueFamily()) {
+        ALOGW("Graphite Vulkan requires VK_EXT_queue_family_foreign for Android hardware buffers");
+        return nullptr;
+    }
+
     auto driverVersion = vulkanInterface.driverVersion();
     graphite::PersistentPipelineStorage* persistentStorage =
             graphitePersistentPipelineStorage(&driverVersion, sizeof(driverVersion),

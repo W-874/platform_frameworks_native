@@ -141,8 +141,9 @@ SkiaRenderEngine::Contexts SkiaVkRenderEngine::createContexts() {
     contexts.first = createContext(sVulkanInterface);
     if (contexts.first && supportsProtectedContentImpl()) {
         contexts.second = createContext(sProtectedContentVulkanInterface);
-        if (!contexts.second) {
+        if (!contexts.second || !contexts.second->supportsProtectedContent()) {
             ALOGW("Protected Vulkan Skia context unavailable");
+            contexts.second.reset();
             sProtectedContentVulkanInterface.teardown();
         }
     }

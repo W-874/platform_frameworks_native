@@ -54,6 +54,9 @@ public:
     bool isInitialized() const { return mInitialized; }
     bool isProtected() const { return mIsProtected; }
     bool isRealtimePriority() const { return mIsRealtimePriority; }
+    bool supportsForeignQueueFamily() const {
+        return mVulkanExtensions.hasExtension(VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME, 1);
+    }
 
     uint32_t driverVersion() const { return mPhysicalDeviceProperties.driverVersion; }
 
